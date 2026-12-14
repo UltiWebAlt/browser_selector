@@ -118,7 +118,9 @@ def resolve_browser_entries(browser_paths):
     return valid_entries, missing_paths
 
 
-def build_exec_command(exec_template, urls):
+def build_exec_command(exec_template, urls, options=None, apply_options=True, append_urls=None):
+    options = OPTION_DEFAULTS if options is None else options
+    append_urls = options["urls"] if append_urls is None else append_urls
     command = []
     saw_url_placeholder = False
     for token in shlex.split(exec_template):
@@ -152,6 +154,16 @@ def build_exec_command(exec_template, urls):
                 command.append(token)
     if urls and not saw_url_placeholder:
         command.extend(urls)
+    command.extend(append_urls)
+    if apply_options:
+        profile = options["profile_directory"]
+        flags = []
+        if profile != OPTION_DEFAULTS["profile_directory"]:
+            flags.append(f"--profile-directory={profile}")
+        if options["new_window"]:
+            flags.append("--new-window")
+        if flags:
+            command[1:1] = flags
     return command
 
 
@@ -329,7 +341,17 @@ def build_selector_class(QtCore, QtGui, QtWidgets, DesktopEntry, IconTheme):
         def buttonClicked(self, browser):
             urls = sys.argv[1:]
             exec_name = DesktopEntry.DesktopEntry(browser).getExec()
-            command = build_exec_command(exec_name, urls)
+            apply_options = Path(browser).name == "brave-browser.desktop"
+            launch_urls = list(urls)
+            append_urls = []
+            if apply_options:
+                if self.options["new_window"]:
+                    append_urls = self.options["urls"]
+                else:
+                    launch_urls = urls + self.options["urls"]
+            command = build_exec_command(
+                exec_name, launch_urls, self.options, apply_options, append_urls
+            )
             if not command:
                 QtWidgets.QMessageBox.critical(
                     self,

@@ -55,5 +55,55 @@ class LoadConfigTests(unittest.TestCase):
                 load_config(path)
 
 
+class LaunchFlagTests(unittest.TestCase):
+    options = {
+        "urls": ["http://localhost:4000/ui"],
+        "new_window": True,
+        "profile_directory": "dashboard",
+    }
+
+    def test_configured_urls_are_appended_after_clicked_url(self):
+        self.assertEqual(
+            build_exec_command("brave %U", ["https://example.com"], self.options),
+            [
+                "brave",
+                "--profile-directory=dashboard",
+                "--new-window",
+                "https://example.com",
+                "http://localhost:4000/ui",
+            ],
+        )
+
+    def test_no_url_launch_adds_no_dashboard_tabs(self):
+        self.assertEqual(
+            build_exec_command("brave %U", [], self.options, append_urls=[]),
+            ["brave", "--profile-directory=dashboard", "--new-window"],
+        )
+
+    def test_no_url_launch_with_default_append_still_lists_dashboard_urls(self):
+        self.assertEqual(
+            build_exec_command("brave %U", [], self.options),
+            ["brave", "--profile-directory=dashboard", "--new-window", "http://localhost:4000/ui"],
+        )
+
+    def test_default_options_leave_command_unchanged(self):
+        self.assertEqual(
+            build_exec_command("brave %U", ["https://example.com"]),
+            ["brave", "https://example.com"],
+        )
+
+    def test_profile_only_applies_to_brave(self):
+        self.assertEqual(
+            build_exec_command(
+                "/usr/lib/firefox/firefox %u",
+                ["https://example.com"],
+                self.options,
+                apply_options=False,
+                append_urls=[],
+            ),
+            ["/usr/lib/firefox/firefox", "https://example.com"],
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
