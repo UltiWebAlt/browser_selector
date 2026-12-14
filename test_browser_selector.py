@@ -3,7 +3,12 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from browser_selector import build_exec_command, load_config
+from browser_selector import (
+    build_exec_command,
+    discover_profiles,
+    load_config,
+    resolve_entries,
+)
 
 
 class BuildExecCommandTests(unittest.TestCase):
@@ -33,12 +38,13 @@ class LoadConfigTests(unittest.TestCase):
     def test_missing_options_default_to_current_behaviour(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "config.json"
-            load_config(path)
-            browsers, icon_size, options = load_config(path)
+            load_config(path, profiles={})
+            browsers, icon_size, options = load_config(path, profiles={})
             self.assertEqual(
-                options,
+                {key: options[key] for key in ("urls", "new_window", "profile_directory")},
                 {"urls": [], "new_window": False, "profile_directory": "Default"},
             )
+            self.assertIsNone(options["entries"])
 
     def test_urls_must_be_a_list_of_strings(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -103,6 +109,54 @@ class LaunchFlagTests(unittest.TestCase):
             ),
             ["/usr/lib/firefox/firefox", "https://example.com"],
         )
+
+
+class ProfileDiscoveryTests(unittest.TestCase):
+    def test_discovers_dirs_with_preferences_and_reads_names(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            data = Path(tmp)
+            for name in ("dashboard", "Profile 1", "NotAProfile"):
+                (data / name).mkdir()
+            (data / "dashboard" / "Preferences").write_text("{}", encoding="utf-8")
+            (data / "Profile 1" / "Preferences").write_text("{}", encoding="utf-8")
+            (data / "Local State").write_text(
+                json.dumps({"profile": {"info_cache": {"dashboard": {"name": "Personal"}}}}),
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                discover_profiles(data),
+                {"dashboard": "Personal", "Profile 1": "Profile 1"},
+            )
+
+
+class EntryResolutionTests(unittest.TestCase):
+    profiles = {"dashboard": "Personal", "Profile 1": "Person 1"}
+
+    def test_absent_entries_are_none(self):
+        entries, dropped = resolve_entries(["/x/brave-browser.desktop"], None, self.profiles)
+        self.assertIsNone(entries)
+        self.assertEqual(dropped, [])
+
+    def test_entries_survive_with_profile(self):
+        entries, dropped = resolve_entries(
+            ["/x/brave-browser.desktop"],
+            [{"entry": "/x/brave-browser.desktop", "profile": "Profile 1"}],
+            self.profiles,
+        )
+        self.assertEqual(
+            entries, [{"entry": "/x/brave-browser.desktop", "profile": "Profile 1"}]
+        )
+        self.assertEqual(dropped, [])
+
+    def test_entry_with_deleted_profile_is_dropped(self):
+        entries, dropped = resolve_entries(
+            ["/x/brave-browser.desktop"],
+            [{"entry": "/x/brave-browser.desktop", "profile": "Gone"}],
+            self.profiles,
+        )
+        self.assertEqual(entries, [])
+        self.assertEqual(len(dropped), 1)
+        self.assertIn("Gone", dropped[0])
 
 
 if __name__ == "__main__":

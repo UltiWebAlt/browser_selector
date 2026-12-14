@@ -35,6 +35,49 @@ CONFIG_PATH = (
     / "config.json"
 )
 REQUIRED_MODULES = [("PyQt5", "PyQt5"), ("xdg", "pyxdg")]
+BRAVE_DATA_DIR = (
+    Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
+    / "BraveSoftware"
+    / "Brave-Browser"
+)
+
+
+def discover_profiles(data_dir=BRAVE_DATA_DIR):
+    profiles = {}
+    if not data_dir.is_dir():
+        return profiles
+    names = {}
+    try:
+        state = json.loads((data_dir / "Local State").read_text(encoding="utf-8"))
+        names = state.get("profile", {}).get("info_cache", {})
+    except (OSError, ValueError, AttributeError):
+        names = {}
+    for child in sorted(data_dir.iterdir()):
+        if child.is_dir() and (child / "Preferences").is_file():
+            name = names.get(child.name, {}).get("name")
+            profiles[child.name] = name if isinstance(name, str) and name else child.name
+    return profiles
+
+
+def resolve_entries(browsers, entries, profiles):
+    if entries is None:
+        return None, []
+    kept = []
+    dropped = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            dropped.append(f"{entry!r}: not an entry object")
+            continue
+        path = entry.get("entry")
+        profile = entry.get("profile")
+        if not isinstance(path, str) or not path:
+            dropped.append(f"{entry!r}: missing browser path")
+        elif profile is not None and profile not in profiles:
+            dropped.append(f"{path}: profile {profile!r} not found")
+        else:
+            kept.append({"entry": path, "profile": profile})
+    return kept, dropped
+
 
 
 def ensure_default_config(config_path):
@@ -50,7 +93,7 @@ def ensure_default_config(config_path):
         config_file.write("\n")
 
 
-def load_config(config_path):
+def load_config(config_path, profiles=None):
     ensure_default_config(config_path)
     with config_path.open("r", encoding="utf-8") as config_file:
         config_data = json.load(config_file)
@@ -81,6 +124,13 @@ def load_config(config_path):
         raise ValueError(
             f"Invalid profile_directory in {config_path}. Expected a profile directory name."
         )
+    if profiles is None:
+        profiles = discover_profiles()
+    entries, dropped = resolve_entries(browsers, options.get("entries"), profiles)
+    for problem in dropped:
+        print(f"Ignoring entry in {config_path}: {problem}", file=sys.stderr)
+    options["entries"] = entries
+    options["profiles"] = profiles
     return browsers, icon_size, options
 
 
