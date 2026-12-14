@@ -168,7 +168,9 @@ def resolve_browser_entries(browser_paths):
     return valid_entries, missing_paths
 
 
-def build_exec_command(exec_template, urls, options=None, apply_options=True, append_urls=None):
+def build_exec_command(
+    exec_template, urls, options=None, apply_options=True, append_urls=None, profile=None
+):
     options = OPTION_DEFAULTS if options is None else options
     append_urls = options["urls"] if append_urls is None else append_urls
     command = []
@@ -205,7 +207,11 @@ def build_exec_command(exec_template, urls, options=None, apply_options=True, ap
     if urls and not saw_url_placeholder:
         command.extend(urls)
     command.extend(append_urls)
-    if apply_options:
+    if profile:
+        # Brave picks the window for that profile itself; forcing --new-window
+        # would open a second window next to an existing one.
+        command[1:1] = [f"--profile-directory={profile}"]
+    elif apply_options:
         profile = options["profile_directory"]
         flags = []
         if profile != OPTION_DEFAULTS["profile_directory"]:
@@ -388,20 +394,19 @@ def build_selector_class(QtCore, QtGui, QtWidgets, DesktopEntry, IconTheme):
             painter.end()
             return pixmap
 
-        def buttonClicked(self, browser):
+        def buttonClicked(self, entry):
             urls = sys.argv[1:]
+            browser = entry["entry"]
+            profile = entry["profile"]
             exec_name = DesktopEntry.DesktopEntry(browser).getExec()
-            apply_options = Path(browser).name == "brave-browser.desktop"
-            launch_urls = list(urls)
-            append_urls = []
-            if apply_options:
-                if self.options["new_window"]:
-                    append_urls = self.options["urls"]
-                else:
-                    launch_urls = urls + self.options["urls"]
-            command = build_exec_command(
-                exec_name, launch_urls, self.options, apply_options, append_urls
-            )
+            if profile:
+                command = build_exec_command(exec_name, urls, profile=profile)
+            else:
+                apply_options = Path(browser).name == "brave-browser.desktop"
+                launch_urls = list(urls) + self.options["urls"]
+                command = build_exec_command(
+                    exec_name, launch_urls, self.options, apply_options, []
+                )
             if not command:
                 QtWidgets.QMessageBox.critical(
                     self,

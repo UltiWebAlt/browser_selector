@@ -159,5 +159,25 @@ class EntryResolutionTests(unittest.TestCase):
         self.assertIn("Gone", dropped[0])
 
 
+class EntryLaunchTests(unittest.TestCase):
+    def test_profile_entry_reuses_braves_window_selection(self):
+        self.assertEqual(
+            build_exec_command("brave %U", ["https://example.com"], profile="Profile 1"),
+            ["brave", "--profile-directory=Profile 1", "https://example.com"],
+        )
+
+    def test_entry_without_profile_is_unchanged(self):
+        self.assertEqual(
+            build_exec_command("brave %U", ["https://example.com"]),
+            ["brave", "https://example.com"],
+        )
+
+    def test_profile_name_with_spaces_stays_one_argument(self):
+        self.assertEqual(
+            build_exec_command("brave %U", ["https://example.com"], profile="Work Account"),
+            ["brave", "--profile-directory=Work Account", "https://example.com"],
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
