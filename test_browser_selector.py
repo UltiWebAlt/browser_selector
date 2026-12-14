@@ -4,10 +4,14 @@ import unittest
 from pathlib import Path
 
 from browser_selector import (
+    ABSENT,
+    DEFAULT_BROWSERS,
     build_exec_command,
     discover_profiles,
+    entry_label,
     load_config,
     resolve_entries,
+    save_entries,
 )
 
 
@@ -44,7 +48,10 @@ class LoadConfigTests(unittest.TestCase):
                 {key: options[key] for key in ("urls", "new_window", "profile_directory")},
                 {"urls": [], "new_window": False, "profile_directory": "Default"},
             )
-            self.assertIsNone(options["entries"])
+            self.assertEqual(
+                options["entries"],
+                [{"entry": p, "profile": None} for p in DEFAULT_BROWSERS if "brave-browser" not in p],
+            )
 
     def test_urls_must_be_a_list_of_strings(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -132,10 +139,11 @@ class ProfileDiscoveryTests(unittest.TestCase):
 class EntryResolutionTests(unittest.TestCase):
     profiles = {"dashboard": "Personal", "Profile 1": "Person 1"}
 
-    def test_absent_entries_are_none(self):
-        entries, dropped = resolve_entries(["/x/brave-browser.desktop"], None, self.profiles)
-        self.assertIsNone(entries)
-        self.assertEqual(dropped, [])
+    def test_absent_entries_fall_back_to_browsers(self):
+        entries, dropped = resolve_entries(["/x/brave-browser.desktop"], ABSENT, self.profiles)
+        self.assertEqual(entries, [])
+        self.assertEqual(len(dropped), 1)
+        self.assertIn("must name a profile", dropped[0])
 
     def test_entries_survive_with_profile(self):
         entries, dropped = resolve_entries(
@@ -177,6 +185,70 @@ class EntryLaunchTests(unittest.TestCase):
             build_exec_command("brave %U", ["https://example.com"], profile="Work Account"),
             ["brave", "--profile-directory=Work Account", "https://example.com"],
         )
+
+
+class FakeDesktopEntry:
+    def __init__(self, path):
+        self.path = path
+
+    def getName(self):
+        return Path(self.path).stem
+
+
+class FakeDesktopEntryModule:
+    DesktopEntry = FakeDesktopEntry
+
+
+class EntryLabelTests(unittest.TestCase):
+    profiles = {"Profile 1": "Person 1"}
+
+    def test_profiled_entry_shows_profile_under_name(self):
+        self.assertEqual(
+            entry_label(
+                "/x/brave-browser.desktop", "Profile 1", self.profiles, FakeDesktopEntryModule
+            ),
+            "brave-browser\nPerson 1",
+        )
+
+    def test_plain_entry_shows_no_profile(self):
+        self.assertEqual(
+            entry_label("/x/opera.desktop", None, self.profiles, FakeDesktopEntryModule),
+            "opera",
+        )
+
+
+class ExplicitConfigTests(unittest.TestCase):
+    def test_saved_entries_are_loaded_without_fallback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "config.json"
+            path.write_text(json.dumps({"entries": []}), encoding="utf-8")
+            self.assertEqual(load_config(path, profiles={})[2]["entries"], [])
+
+    def test_absent_entries_do_not_become_empty(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "config.json"
+            path.write_text(json.dumps({"browsers": ["/x/opera.desktop"]}), encoding="utf-8")
+            entries = load_config(path, profiles={})[2]["entries"]
+            self.assertEqual(entries, [{"entry": "/x/opera.desktop", "profile": None}])
+
+    def test_unprofiled_brave_cannot_bypass_profile_selection(self):
+        self.assertEqual(resolve_entries([], [
+            {"entry": "/x/brave-browser.desktop", "profile": None},
+        ], {"dashboard": "Personal"})[0], [])
+
+
+class SaveEntriesTests(unittest.TestCase):
+    def test_saving_preserves_other_keys(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "config.json"
+            path.write_text(
+                json.dumps({"browsers": ["/x/a.desktop"], "icon_size": [48, 48]}),
+                encoding="utf-8",
+            )
+            save_entries(path, [{"entry": "/x/a.desktop", "profile": "Profile 1"}])
+            data = json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual(data["browsers"], ["/x/a.desktop"])
+            self.assertEqual(data["entries"], [{"entry": "/x/a.desktop", "profile": "Profile 1"}])
 
 
 if __name__ == "__main__":

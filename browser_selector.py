@@ -29,6 +29,9 @@ DEFAULT_BROWSERS = [
 ]
 DEFAULT_ICON_SIZE = [48, 48]
 OPTION_DEFAULTS = {"urls": [], "new_window": False, "profile_directory": "Default"}
+# Distinguishes "entries key absent" (fall back to browsers) from an explicitly
+# empty list (no buttons), which `or` would otherwise collapse together.
+ABSENT = object()
 CONFIG_PATH = (
     Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
     / "browser-selector"
@@ -60,8 +63,8 @@ def discover_profiles(data_dir=BRAVE_DATA_DIR):
 
 
 def resolve_entries(browsers, entries, profiles):
-    if entries is None:
-        return None, []
+    if entries is ABSENT:
+        entries = [{"entry": path, "profile": None} for path in browsers]
     kept = []
     dropped = []
     for entry in entries:
@@ -72,6 +75,10 @@ def resolve_entries(browsers, entries, profiles):
         profile = entry.get("profile")
         if not isinstance(path, str) or not path:
             dropped.append(f"{entry!r}: missing browser path")
+        elif profile is None and "brave-browser" in path:
+            # An unprofiled Brave entry would let Brave pick a window, and so a
+            # profile, that was never configured here.
+            dropped.append(f"{path}: Brave entries must name a profile")
         elif profile is not None and profile not in profiles:
             dropped.append(f"{path}: profile {profile!r} not found")
         else:
@@ -126,10 +133,14 @@ def load_config(config_path, profiles=None):
         )
     if profiles is None:
         profiles = discover_profiles()
-    entries, dropped = resolve_entries(browsers, options.get("entries"), profiles)
+    entries, dropped = resolve_entries(browsers, config_data.get("entries", ABSENT), profiles)
     for problem in dropped:
         print(f"Ignoring entry in {config_path}: {problem}", file=sys.stderr)
-    options["entries"] = entries
+    # An explicitly empty list means "no buttons", which must survive the
+    # `or` fallbacks below; None means the key is absent.
+    options["entries"] = (
+        entries if "entries" in config_data else [{"entry": path, "profile": None} for path in browsers if "brave-browser" not in path]
+    )
     options["profiles"] = profiles
     return browsers, icon_size, options
 
@@ -223,14 +234,31 @@ def build_exec_command(
     return command
 
 
+def entry_label(entry_path, profile, profiles, DesktopEntry):
+    name = DesktopEntry.DesktopEntry(entry_path).getName()
+    if not profile:
+        return name
+    return f"{name}\n{profiles.get(profile, profile)}"
+
+
+def save_entries(config_path, entries):
+    data = json.loads(Path(config_path).read_text(encoding="utf-8"))
+    data["entries"] = entries
+    with Path(config_path).open("w", encoding="utf-8") as config_file:
+        json.dump(data, config_file, indent=2)
+        config_file.write("\n")
+
+
 def build_selector_class(QtCore, QtGui, QtWidgets, DesktopEntry, IconTheme):
     class Selector(QtWidgets.QWidget):
         def __init__(self, browser_entries, icon_size, missing_paths, options=None):
             super(Selector, self).__init__()
+            self.options = dict(OPTION_DEFAULTS) if options is None else options
             self.browser_entries = browser_entries
+            self.entries = self.options.get("entries") or []
+            self.profiles = self.options.get("profiles") or {}
             self.icon_size = icon_size
             self.missing_paths = missing_paths
-            self.options = dict(OPTION_DEFAULTS) if options is None else options
             self.buttons = []
             self.setupWindow()
 
@@ -243,8 +271,8 @@ def build_selector_class(QtCore, QtGui, QtWidgets, DesktopEntry, IconTheme):
             button_width = max(84, self.icon_size[0] + 24)
             button_height = max(72, self.icon_size[1] + 24)
             window_width = max(
-                160, 32 + len(self.browser_entries) * button_width
-                + max(0, len(self.browser_entries) - 1) * 10,
+                160, 32 + len(self.entries) * button_width
+                + max(0, len(self.entries) - 1) * 10,
             )
 
             outer = QtWidgets.QVBoxLayout(self)
@@ -268,6 +296,14 @@ def build_selector_class(QtCore, QtGui, QtWidgets, DesktopEntry, IconTheme):
                 title.setObjectName("chooserTitle")
                 heading.addWidget(title)
                 heading.addStretch()
+                gear = QtWidgets.QToolButton()
+                gear.setText("⚙")
+                gear.setObjectName("gearButton")
+                gear.setToolTip("Choose which browser profiles are listed")
+                gear.setAccessibleName("Profile settings")
+                gear.setFixedSize(20, 20)
+                gear.clicked.connect(self.openSettings)
+                heading.addWidget(gear)
                 layout.addLayout(heading)
                 layout.addSpacing(10)
 
@@ -303,35 +339,45 @@ def build_selector_class(QtCore, QtGui, QtWidgets, DesktopEntry, IconTheme):
             browsers = QtWidgets.QHBoxLayout()
             browsers.setSpacing(10)
             browsers.addStretch()
-            for browser in self.browser_entries:
-                entry = DesktopEntry.DesktopEntry(browser)
+            for entry in self.entries:
+                path = entry["entry"]
+                profile = entry["profile"]
+                desktop = DesktopEntry.DesktopEntry(path)
                 icon = QtGui.QIcon()
-                icon_path = IconTheme.getIconPath(entry.getIcon())
+                icon_path = IconTheme.getIconPath(desktop.getIcon())
                 if icon_path:
                     icon.addPixmap(QtGui.QPixmap(icon_path))
-                name = entry.getName()
+                label = entry_label(path, profile, self.profiles, DesktopEntry)
+                name = label.split("\n")[0]
                 for suffix in (" Web Browser", " Browser"):
                     if name.endswith(suffix):
                         name = name[: -len(suffix)]
+                        label = name + label[len(name):]
                         break
                 if name in ("Google Chrome", "Microsoft Edge"):
                     name = name.split(" ", 1)[1]
+                    label = name + label[len(label.split("\n")[0]):]
                 button = QtWidgets.QToolButton()
                 button_font = button.font()
                 button_font.setPixelSize(12)
                 button.setFont(button_font)
                 button.setText(
                     button.fontMetrics().elidedText(
-                        name, QtCore.Qt.ElideRight, button_width - 8
+                        label.split("\n")[0], QtCore.Qt.ElideRight, button_width - 8
                     )
+                    if profile is None
+                    else label
                 )
                 button.setIcon(icon)
                 button.setIconSize(QtCore.QSize(*self.icon_size))
                 button.setToolButtonStyle(QtCore.Qt.ToolButtonTextUnderIcon)
                 button.setFixedSize(button_width, button_height)
-                button.clicked.connect(partial(self.buttonClicked, browser))
-                button.setToolTip(entry.getComment() or entry.getName())
-                button.setAccessibleName(entry.getName())
+                button.clicked.connect(partial(self.buttonClicked, entry))
+                tooltip = desktop.getComment() or desktop.getName()
+                if profile:
+                    tooltip = f"{desktop.getName()} — {self.profiles.get(profile, profile)}"
+                button.setToolTip(tooltip)
+                button.setAccessibleName(label.replace("\n", " "))
                 self.buttons.append(button)
                 browsers.addWidget(button)
             browsers.addStretch()
@@ -349,6 +395,13 @@ def build_selector_class(QtCore, QtGui, QtWidgets, DesktopEntry, IconTheme):
                 QFrame#urlBox { background: #151515; border-radius: 8px; }
                 QLabel#urlLabel { font-size: 12px; }
                 QLabel#urlArrow { color: #a4a4a4; font-size: 12px; }
+                QToolButton#gearButton {
+                    background: transparent;
+                    color: #a4a4a4;
+                    border: 0;
+                    font-size: 14px;
+                }
+                QToolButton#gearButton:hover { background: #303030; }
                 QToolButton {
                     background: transparent;
                     color: #f4f4f4;
@@ -393,6 +446,55 @@ def build_selector_class(QtCore, QtGui, QtWidgets, DesktopEntry, IconTheme):
             painter.drawLine(QtCore.QPointF(1.5, 8), QtCore.QPointF(14.5, 8))
             painter.end()
             return pixmap
+
+        def openSettings(self):
+            panel = QtWidgets.QDialog(self)
+            panel.setWindowTitle("Browser profiles")
+            form = QtWidgets.QVBoxLayout(panel)
+            rows = []
+            shown = {entry["entry"] for entry in self.entries}
+            for path in self.browser_entries:
+                current = next(
+                    (e["profile"] for e in self.entries if e["entry"] == path), None
+                )
+                line = QtWidgets.QHBoxLayout()
+                label = QtWidgets.QLabel(
+                    entry_label(path, None, self.profiles, DesktopEntry)
+                )
+                line.addWidget(label, 1)
+                enable = QtWidgets.QCheckBox("Show")
+                enable.setChecked(path in shown)
+                line.addWidget(enable)
+                combo = QtWidgets.QComboBox()
+                combo.addItem("No profile", None)
+                for directory, name in sorted(self.profiles.items(), key=lambda kv: kv[1]):
+                    combo.addItem(name, directory)
+                if current:
+                    combo.setCurrentIndex(max(0, combo.findData(current)))
+                line.addWidget(combo)
+                form.addLayout(line)
+                rows.append((path, enable, combo))
+            buttons = QtWidgets.QDialogButtonBox(
+                QtWidgets.QDialogButtonBox.Save | QtWidgets.QDialogButtonBox.Cancel
+            )
+            buttons.accepted.connect(panel.accept)
+            buttons.rejected.connect(panel.reject)
+            form.addWidget(buttons)
+            if panel.exec_() != QtWidgets.QDialog.Accepted:
+                return
+            updated = [
+                {"entry": path, "profile": combo.currentData()}
+                for path, enable, combo in rows
+                if enable.isChecked()
+            ]
+            kept, dropped = resolve_entries(self.browser_entries, updated, self.profiles)
+            for problem in dropped:
+                print(f"Ignoring entry: {problem}", file=sys.stderr)
+            save_entries(CONFIG_PATH, kept)
+            # The chooser is built once from the entries; restart to show them.
+            self.close()
+            subprocess.Popen([sys.executable, *sys.argv], start_new_session=True)
+            sys.exit()
 
         def buttonClicked(self, entry):
             urls = sys.argv[1:]
