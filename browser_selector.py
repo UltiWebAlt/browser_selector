@@ -28,6 +28,7 @@ DEFAULT_BROWSERS = [
     "/usr/share/applications/firefox.desktop",
 ]
 DEFAULT_ICON_SIZE = [48, 48]
+OPTION_DEFAULTS = {"urls": [], "new_window": False, "profile_directory": "Default"}
 CONFIG_PATH = (
     Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
     / "browser-selector"
@@ -65,7 +66,22 @@ def load_config(config_path):
         )
     if not isinstance(browsers, list) or not all(isinstance(path, str) for path in browsers):
         raise ValueError(f"Invalid browsers list in {config_path}. Expected a list of paths.")
-    return browsers, icon_size
+    options = dict(OPTION_DEFAULTS)
+    for key in options:
+        if key in config_data:
+            options[key] = config_data[key]
+    urls = options["urls"]
+    if not isinstance(urls, list) or not all(isinstance(url, str) for url in urls):
+        raise ValueError(
+            f"Invalid urls in {config_path}. Expected a list of URLs."
+        )
+    if not isinstance(options["new_window"], bool):
+        raise ValueError(f"Invalid new_window in {config_path}. Expected true or false.")
+    if not isinstance(options["profile_directory"], str) or not options["profile_directory"]:
+        raise ValueError(
+            f"Invalid profile_directory in {config_path}. Expected a profile directory name."
+        )
+    return browsers, icon_size, options
 
 
 def runtime_dependency_errors():
@@ -141,11 +157,12 @@ def build_exec_command(exec_template, urls):
 
 def build_selector_class(QtCore, QtGui, QtWidgets, DesktopEntry, IconTheme):
     class Selector(QtWidgets.QWidget):
-        def __init__(self, browser_entries, icon_size, missing_paths):
+        def __init__(self, browser_entries, icon_size, missing_paths, options=None):
             super(Selector, self).__init__()
             self.browser_entries = browser_entries
             self.icon_size = icon_size
             self.missing_paths = missing_paths
+            self.options = dict(OPTION_DEFAULTS) if options is None else options
             self.buttons = []
             self.setupWindow()
 
@@ -339,7 +356,7 @@ def main():
     from xdg import IconTheme as _IconTheme
 
     try:
-        browser_entries_config, icon_size = load_config(CONFIG_PATH)
+        browser_entries_config, icon_size, options = load_config(CONFIG_PATH)
         browser_entries, missing_paths = resolve_browser_entries(browser_entries_config)
     except (OSError, ValueError, RuntimeError) as error:
         print(str(error), file=sys.stderr)
@@ -350,7 +367,7 @@ def main():
     )
 
     app = _QtWidgets.QApplication(sys.argv)
-    selector_class(browser_entries, icon_size, missing_paths)
+    selector_class(browser_entries, icon_size, missing_paths, options)
     return app.exec_()
 
 
