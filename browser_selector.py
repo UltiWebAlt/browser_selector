@@ -229,7 +229,7 @@ def resolve_browser_entries(browser_paths):
 
 
 def build_exec_command(
-    exec_template, urls, options=None, apply_options=True, append_urls=None, profile=None
+    exec_template, urls, options=None, apply_options=True, append_urls=None, profile=None, browser_kind_name=None
 ):
     options = OPTION_DEFAULTS if options is None else options
     append_urls = options["urls"] if append_urls is None else append_urls
@@ -270,7 +270,7 @@ def build_exec_command(
     if profile:
         # Brave picks the window for that profile itself; forcing --new-window
         # would open a second window next to an existing one.
-        command[1:1] = [f"--profile-directory={profile}"]
+        command[1:1] = (["-P", profile] if browser_kind_name in ("firefox", "zen") else [f"--profile-directory={profile}"])
     elif apply_options:
         profile = options["profile_directory"]
         flags = []
@@ -551,7 +551,7 @@ def build_selector_class(QtCore, QtGui, QtWidgets, DesktopEntry, IconTheme):
             profile = entry["profile"]
             exec_name = DesktopEntry.DesktopEntry(browser).getExec()
             if profile:
-                command = build_exec_command(exec_name, urls, profile=profile)
+                command = build_exec_command(exec_name, urls, profile=profile, browser_kind_name=browser_kind(browser))
             else:
                 apply_options = Path(browser).name == "brave-browser.desktop"
                 launch_urls = list(urls) + self.options["urls"]
