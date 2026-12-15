@@ -12,6 +12,7 @@ and has the required dependencies installed.
 """
 
 import importlib
+import configparser
 import json
 import os
 import shlex
@@ -32,6 +33,11 @@ OPTION_DEFAULTS = {"urls": [], "new_window": False, "profile_directory": "Defaul
 # Distinguishes "entries key absent" (fall back to browsers) from an explicitly
 # empty list (no buttons), which `or` would otherwise collapse together.
 ABSENT = object()
+# Browsers whose plain (unprofiled) launch picks a profile by itself: Brave
+# picks a window that was never configured here, and Firefox/Zen plain
+# launches route by install-default/last-profile state, landing in whichever
+# profile instance is running. Entries for these must name a profile.
+PROFILE_REQUIRED_KINDS = {"brave", "firefox", "zen"}
 CONFIG_PATH = (
     Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
     / "browser-selector"
@@ -56,11 +62,56 @@ def discover_profiles(data_dir=BRAVE_DATA_DIR):
     except (OSError, ValueError, AttributeError):
         names = {}
     for child in sorted(data_dir.iterdir()):
-        if child.is_dir() and (child / "Preferences").is_file():
+        if child.name != "System Profile" and child.is_dir() and (child / "Preferences").is_file():
             name = names.get(child.name, {}).get("name")
             profiles[child.name] = name if isinstance(name, str) and name else child.name
     return profiles
 
+
+
+def browser_kind(path):
+    name = Path(path).name.lower()
+    for key in ("brave", "microsoft-edge", "vivaldi", "opera", "firefox", "zen"):
+        if key in name:
+            return key
+    return None
+
+
+def discover_browser_profiles(path):
+    kind = browser_kind(path)
+    config = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
+    dirs = {"brave": config / "BraveSoftware/Brave-Browser", "microsoft-edge": config / "microsoft-edge", "vivaldi": config / "vivaldi", "opera": config / "opera"}
+    if kind in dirs:
+        return discover_profiles(dirs[kind])
+    ini = {"firefox": config / "mozilla/firefox/profiles.ini", "zen": config / "zen/profiles.ini"}.get(kind)
+    if kind == "firefox" and not ini.is_file():
+        ini = Path.home() / ".mozilla/firefox/profiles.ini"
+    if not ini or not ini.is_file():
+        return {}
+    parser = configparser.RawConfigParser(interpolation=None)
+    try:
+        parser.read(ini, encoding="utf-8")
+        result = {}
+        for section in parser.sections():
+            if not section.startswith("Profile"):
+                continue
+            name = parser.get(section, "Name", fallback="")
+            location = parser.get(section, "Path", fallback="")
+            if not name or not location:
+                continue
+            location = Path(location)
+            if parser.get(section, "IsRelative", fallback="1") == "1":
+                location = ini.parent / location
+            if location.is_dir():
+                result[name] = name
+        return result
+    except (OSError, configparser.Error):
+        return {}
+
+
+def profiles_for(path, profiles):
+    # Support the original flat Brave map for existing callers.
+    return profiles.get(path, {}) if path in profiles and isinstance(profiles[path], dict) else (profiles if not any(isinstance(v, dict) for v in profiles.values()) else {})
 
 def resolve_entries(browsers, entries, profiles):
     if entries is ABSENT:
@@ -75,11 +126,9 @@ def resolve_entries(browsers, entries, profiles):
         profile = entry.get("profile")
         if not isinstance(path, str) or not path:
             dropped.append(f"{entry!r}: missing browser path")
-        elif profile is None and "brave-browser" in path:
-            # An unprofiled Brave entry would let Brave pick a window, and so a
-            # profile, that was never configured here.
-            dropped.append(f"{path}: Brave entries must name a profile")
-        elif profile is not None and profile not in profiles:
+        elif profile is None and browser_kind(path) in PROFILE_REQUIRED_KINDS:
+            dropped.append(f"{path}: {browser_kind(path)} entries must name a profile")
+        elif profile is not None and profile not in profiles_for(path, profiles):
             dropped.append(f"{path}: profile {profile!r} not found")
         else:
             kept.append({"entry": path, "profile": profile})
@@ -132,14 +181,14 @@ def load_config(config_path, profiles=None):
             f"Invalid profile_directory in {config_path}. Expected a profile directory name."
         )
     if profiles is None:
-        profiles = discover_profiles()
+        profiles = {path: discover_browser_profiles(path) for path in browsers}
     entries, dropped = resolve_entries(browsers, config_data.get("entries", ABSENT), profiles)
     for problem in dropped:
         print(f"Ignoring entry in {config_path}: {problem}", file=sys.stderr)
     # An explicitly empty list means "no buttons", which must survive the
     # `or` fallbacks below; None means the key is absent.
     options["entries"] = (
-        entries if "entries" in config_data else [{"entry": path, "profile": None} for path in browsers if "brave-browser" not in path]
+        entries if "entries" in config_data else [{"entry": path, "profile": None} for path in browsers if browser_kind(path) not in PROFILE_REQUIRED_KINDS]
     )
     options["profiles"] = profiles
     return browsers, icon_size, options
