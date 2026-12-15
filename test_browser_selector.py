@@ -6,10 +6,14 @@ from pathlib import Path
 from browser_selector import (
     ABSENT,
     DEFAULT_BROWSERS,
+    PROFILE_REQUIRED_KINDS,
+    browser_kind,
     build_exec_command,
+    chooser_button_height,
     discover_profiles,
     entry_label,
     load_config,
+    profile_hint,
     resolve_entries,
     save_entries,
 )
@@ -50,7 +54,7 @@ class LoadConfigTests(unittest.TestCase):
             )
             self.assertEqual(
                 options["entries"],
-                [{"entry": p, "profile": None} for p in DEFAULT_BROWSERS if "brave-browser" not in p],
+                [{"entry": p, "profile": None} for p in DEFAULT_BROWSERS if browser_kind(p) not in PROFILE_REQUIRED_KINDS],
             )
 
     def test_urls_must_be_a_list_of_strings(self):
@@ -236,6 +240,26 @@ class ExplicitConfigTests(unittest.TestCase):
             {"entry": "/x/brave-browser.desktop", "profile": None},
         ], {"dashboard": "Personal"})[0], [])
 
+    def test_unprofiled_firefox_and_zen_cannot_bypass_profile_selection(self):
+        # A fresh install has no entries key, so the fallback must not invent
+        # unprofiled Firefox/Zen buttons: plain launches of either route by
+        # install-default/last-profile state into a running instance.
+        for path in ("/x/firefox.desktop", "/x/zen.desktop"):
+            with self.subTest(path=path):
+                kept, dropped = resolve_entries([], [
+                    {"entry": path, "profile": None},
+                ], {"default-release": "default-release"})
+                self.assertEqual(kept, [])
+                self.assertEqual(len(dropped), 1)
+                self.assertIn("must name a profile", dropped[0])
+
+    def test_profiled_firefox_entry_survives(self):
+        kept, dropped = resolve_entries([], [
+            {"entry": "/x/firefox.desktop", "profile": "default-release"},
+        ], {"default-release": "default-release"})
+        self.assertEqual(kept, [{"entry": "/x/firefox.desktop", "profile": "default-release"}])
+        self.assertEqual(dropped, [])
+
 
 class SaveEntriesTests(unittest.TestCase):
     def test_saving_preserves_other_keys(self):
@@ -249,6 +273,70 @@ class SaveEntriesTests(unittest.TestCase):
             data = json.loads(path.read_text(encoding="utf-8"))
             self.assertEqual(data["browsers"], ["/x/a.desktop"])
             self.assertEqual(data["entries"], [{"entry": "/x/a.desktop", "profile": "Profile 1"}])
+
+
+class ProfiledBrowserLaunchTests(unittest.TestCase):
+    url = "https://example.com/"
+
+    def test_firefox_and_zen_profiled_entries_use_dash_P_name(self):
+        self.assertEqual(
+            build_exec_command(
+                "/usr/lib/firefox/firefox %u", [self.url],
+                profile="Infrastructure", browser_kind_name="firefox",
+            ),
+            ["/usr/lib/firefox/firefox", "-P", "Infrastructure", self.url],
+        )
+        self.assertEqual(
+            build_exec_command(
+                "/opt/zen-browser-bin/zen-bin %u", [self.url],
+                profile="Default (release)", browser_kind_name="zen",
+            ),
+            ["/opt/zen-browser-bin/zen-bin", "-P", "Default (release)", self.url],
+        )
+
+    def test_chromium_browsers_profiled_entries_use_profile_directory(self):
+        cases = [
+            ("/usr/bin/microsoft-edge-stable %U", "microsoft-edge"),
+            ("/usr/bin/vivaldi-stable %U", "vivaldi"),
+            ("opera %U", "opera"),
+        ]
+        for template, kind in cases:
+            with self.subTest(kind=kind):
+                executable = template.split(" ")[0]
+                self.assertEqual(
+                    build_exec_command(
+                        template, [self.url],
+                        profile="Default", browser_kind_name=kind,
+                    ),
+                    [executable, "--profile-directory=Default", self.url],
+                )
+
+
+class ProfileHintTests(unittest.TestCase):
+    def test_single_profile_hint_points_at_the_browser(self):
+        self.assertEqual(
+            profile_hint("Firefox", 1),
+            "Create a new profile in Firefox to use multiple profiles",
+        )
+
+    def test_no_profiles_hint_points_at_the_browser(self):
+        self.assertIn("No profiles found in Zen", profile_hint("Zen", 0))
+
+    def test_multiple_profiles_need_no_hint(self):
+        self.assertIsNone(profile_hint("Brave", 3))
+
+
+class ChooserButtonHeightTests(unittest.TestCase):
+    def test_unprofiled_buttons_keep_one_line_height(self):
+        self.assertEqual(chooser_button_height(48, False, 15), 72)
+
+    def test_profiled_buttons_reserve_a_second_text_line(self):
+        # Two text lines under the icon must not be clipped by the fixed size.
+        self.assertEqual(chooser_button_height(48, True, 15), 87)
+
+    def test_larger_icons_grow_from_the_icon_size(self):
+        self.assertEqual(chooser_button_height(64, False, 15), 88)
+        self.assertEqual(chooser_button_height(64, True, 15), 103)
 
 
 if __name__ == "__main__":
