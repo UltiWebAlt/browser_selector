@@ -287,7 +287,26 @@ def entry_label(entry_path, profile, profiles, DesktopEntry):
     name = DesktopEntry.DesktopEntry(entry_path).getName()
     if not profile:
         return name
-    return f"{name}\n{profiles.get(profile, profile)}"
+    return f"{name}\n{profiles_for(entry_path, profiles).get(profile, profile)}"
+
+
+def profile_hint(browser_name, profile_count):
+    # Shown only as a tooltip in Settings, never as page text: it explains
+    # where more profiles come from without cluttering the panel.
+    if profile_count == 1:
+        return f"Create a new profile in {browser_name} to use multiple profiles"
+    if profile_count == 0:
+        return f"No profiles found in {browser_name}; create a profile there to use multiple profiles"
+    return None
+
+
+def chooser_button_height(icon_height, has_profiled_entries, line_spacing):
+    # A profiled button carries two text lines under the icon (browser and
+    # profile name); reserving only one line clips the profile name.
+    height = max(72, icon_height + 24)
+    if has_profiled_entries:
+        height += line_spacing
+    return height
 
 
 def save_entries(config_path, entries):
@@ -318,7 +337,13 @@ def build_selector_class(QtCore, QtGui, QtWidgets, DesktopEntry, IconTheme):
             )
 
             button_width = max(84, self.icon_size[0] + 24)
-            button_height = max(72, self.icon_size[1] + 24)
+            probe_font = QtGui.QFont()
+            probe_font.setPixelSize(12)
+            button_height = chooser_button_height(
+                self.icon_size[1],
+                any(entry.get("profile") for entry in self.entries),
+                QtGui.QFontMetrics(probe_font).lineSpacing(),
+            )
             window_width = max(
                 160, 32 + len(self.entries) * button_width
                 + max(0, len(self.entries) - 1) * 10,
@@ -383,7 +408,19 @@ def build_selector_class(QtCore, QtGui, QtWidgets, DesktopEntry, IconTheme):
                 arrow.setObjectName("urlArrow")
                 url_layout.addWidget(arrow)
                 layout.addWidget(url_box)
-                layout.addSpacing(8)
+
+            if not has_url:
+                heading = QtWidgets.QHBoxLayout()
+                heading.addStretch()
+                gear = QtWidgets.QToolButton()
+                gear.setText("⚙")
+                gear.setObjectName("gearButton")
+                gear.setToolTip("Choose which browser profiles are listed")
+                gear.setAccessibleName("Profile settings")
+                gear.setFixedSize(20, 20)
+                gear.clicked.connect(self.openSettings)
+                heading.addWidget(gear)
+                layout.addLayout(heading)
 
             browsers = QtWidgets.QHBoxLayout()
             browsers.setSpacing(10)
@@ -400,8 +437,9 @@ def build_selector_class(QtCore, QtGui, QtWidgets, DesktopEntry, IconTheme):
                 name = label.split("\n")[0]
                 for suffix in (" Web Browser", " Browser"):
                     if name.endswith(suffix):
+                        original_name = name
                         name = name[: -len(suffix)]
-                        label = name + label[len(name):]
+                        label = name + label[len(original_name):]
                         break
                 if name in ("Google Chrome", "Microsoft Edge"):
                     name = name.split(" ", 1)[1]
@@ -410,12 +448,12 @@ def build_selector_class(QtCore, QtGui, QtWidgets, DesktopEntry, IconTheme):
                 button_font = button.font()
                 button_font.setPixelSize(12)
                 button.setFont(button_font)
+                metrics = button.fontMetrics()
                 button.setText(
-                    button.fontMetrics().elidedText(
-                        label.split("\n")[0], QtCore.Qt.ElideRight, button_width - 8
+                    "\n".join(
+                        metrics.elidedText(line, QtCore.Qt.ElideRight, button_width - 8)
+                        for line in label.split("\n")
                     )
-                    if profile is None
-                    else label
                 )
                 button.setIcon(icon)
                 button.setIconSize(QtCore.QSize(*self.icon_size))
@@ -424,7 +462,7 @@ def build_selector_class(QtCore, QtGui, QtWidgets, DesktopEntry, IconTheme):
                 button.clicked.connect(partial(self.buttonClicked, entry))
                 tooltip = desktop.getComment() or desktop.getName()
                 if profile:
-                    tooltip = f"{desktop.getName()} — {self.profiles.get(profile, profile)}"
+                    tooltip = f"{desktop.getName()} — {profiles_for(path, self.profiles).get(profile, profile)}"
                 button.setToolTip(tooltip)
                 button.setAccessibleName(label.replace("\n", " "))
                 self.buttons.append(button)
@@ -468,7 +506,7 @@ def build_selector_class(QtCore, QtGui, QtWidgets, DesktopEntry, IconTheme):
                     "Ignored missing browser entries:\n" + "\n".join(self.missing_paths)
                 )
 
-            url_section_height = 20 + 10 + 32 + 8 if has_url else 0
+            url_section_height = 20 + 10 + 32 if has_url else 20
             self.setFixedSize(window_width, 12 + url_section_height + button_height + 8)
             pos = QtGui.QCursor().pos()
             screen = QtGui.QGuiApplication.screenAt(pos) or QtWidgets.QApplication.primaryScreen()
@@ -499,30 +537,45 @@ def build_selector_class(QtCore, QtGui, QtWidgets, DesktopEntry, IconTheme):
         def openSettings(self):
             panel = QtWidgets.QDialog(self)
             panel.setWindowTitle("Browser profiles")
+            # The chooser's stylesheet forces light label text app-wide; on the
+            # dialog's palette background that would hide the browser names.
+            panel.setStyleSheet("QLabel#settingsBrowserLabel { color: palette(window-text); }")
             form = QtWidgets.QVBoxLayout(panel)
+            scroll = QtWidgets.QScrollArea()
+            scroll.setWidgetResizable(True)
+            contents = QtWidgets.QWidget()
+            profile_form = QtWidgets.QVBoxLayout(contents)
+            scroll.setWidget(contents)
+            form.addWidget(scroll)
+            panel.resize(460, 500)
             rows = []
-            shown = {entry["entry"] for entry in self.entries}
+            configured = {(e["entry"], e["profile"]) for e in self.entries}
             for path in self.browser_entries:
-                current = next(
-                    (e["profile"] for e in self.entries if e["entry"] == path), None
-                )
-                line = QtWidgets.QHBoxLayout()
-                label = QtWidgets.QLabel(
-                    entry_label(path, None, self.profiles, DesktopEntry)
-                )
-                line.addWidget(label, 1)
-                enable = QtWidgets.QCheckBox("Show")
-                enable.setChecked(path in shown)
-                line.addWidget(enable)
-                combo = QtWidgets.QComboBox()
-                combo.addItem("No profile", None)
-                for directory, name in sorted(self.profiles.items(), key=lambda kv: kv[1]):
-                    combo.addItem(name, directory)
-                if current:
-                    combo.setCurrentIndex(max(0, combo.findData(current)))
-                line.addWidget(combo)
-                form.addLayout(line)
-                rows.append((path, enable, combo))
+                browser_name = DesktopEntry.DesktopEntry(path).getName()
+                label = QtWidgets.QLabel(browser_name)
+                label.setObjectName("settingsBrowserLabel")
+                profile_form.addWidget(label)
+                available = profiles_for(path, self.profiles)
+                hint = profile_hint(browser_name, len(available))
+                if hint:
+                    label.setToolTip(hint)
+                if available:
+                    for directory, name in sorted(available.items(), key=lambda kv: kv[1].casefold()):
+                        check = QtWidgets.QCheckBox(name)
+                        check.setChecked((path, directory) in configured)
+                        profile_form.addWidget(check)
+                        rows.append((path, directory, check))
+                    # Preserve existing unprofiled entries until the user changes them.
+                    if (path, None) in configured and browser_kind(path) not in PROFILE_REQUIRED_KINDS:
+                        check = QtWidgets.QCheckBox("Default browser behavior")
+                        check.setChecked(True)
+                        profile_form.addWidget(check)
+                        rows.append((path, None, check))
+                elif browser_kind(path) not in PROFILE_REQUIRED_KINDS:
+                    check = QtWidgets.QCheckBox("Show browser")
+                    check.setChecked((path, None) in configured)
+                    profile_form.addWidget(check)
+                    rows.append((path, None, check))
             buttons = QtWidgets.QDialogButtonBox(
                 QtWidgets.QDialogButtonBox.Save | QtWidgets.QDialogButtonBox.Cancel
             )
@@ -532,9 +585,9 @@ def build_selector_class(QtCore, QtGui, QtWidgets, DesktopEntry, IconTheme):
             if panel.exec_() != QtWidgets.QDialog.Accepted:
                 return
             updated = [
-                {"entry": path, "profile": combo.currentData()}
-                for path, enable, combo in rows
-                if enable.isChecked()
+                {"entry": path, "profile": profile}
+                for path, profile, check in rows
+                if check.isChecked()
             ]
             kept, dropped = resolve_entries(self.browser_entries, updated, self.profiles)
             for problem in dropped:
